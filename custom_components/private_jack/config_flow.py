@@ -1,13 +1,14 @@
 """Config flow for Private Jack integration."""
 
+import asyncio
 import logging
 from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
-from homeassistant.core import HomeAssistant
 
 from .const import (
     DOMAIN,
@@ -19,7 +20,7 @@ from .const import (
     CONF_MODEL_CODE,
     DEFAULT_SCAN_TIMEOUT,
 )
-from .lib.ble_client import JackeryBleClient, scan_devices
+from .lib.ble_client import BleUUIDs, JackeryBleClient, scan_devices
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,9 +74,7 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Handle the initial step - scan for devices."""
-        errors: dict[str, str] = {}
-
-        if user_input is not None:
+        if user_input:  # Empty when retrying a scan that found nothing
             address = user_input["device"]
             device_info = self._discovered_devices[address]
 
@@ -94,48 +93,93 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
                 },
             )
 
-        # Scan for devices
-        try:
-            devices = await scan_devices(timeout=DEFAULT_SCAN_TIMEOUT)
-        except Exception as e:
-            _LOGGER.error("BLE scan failed: %s", e)
-            errors["base"] = "scan_failed"
-            devices = []
+        # Home Assistant may already have seen the device
+        self._discovered_devices = self._find_devices()
+        if not self._discovered_devices:
+            await self._scan()
+            self._discovered_devices |= self._find_devices()
 
-        if not devices and not errors:
-            errors["base"] = "no_devices_found"
-
-        self._discovered_devices = {}
-        device_options = {}
-
-        for device in devices:
-            if device.device_type != "box" and not device.encryption_key:
-                _LOGGER.debug("Skipping %s: no usable advertisement", device.address)
-                continue
-            self._discovered_devices[device.address] = {
-                CONF_DEVICE_NAME: device.name,
-                CONF_DEVICE_SN: device.device_sn,
-                CONF_DEVICE_TYPE: device.device_type,
-                CONF_ENCRYPTION_KEY: device.encryption_key,
-                CONF_MODEL_CODE: device.model_code,
-            }
-            label = f"{device.name} ({device.address})"
-            if device.device_sn:
-                label += f" - SN:{device.device_sn}"
-            device_options[device.address] = label
-
-        if not device_options:
-            errors.setdefault("base", "no_devices_found")
+        if not self._discovered_devices:
             return self.async_show_form(
                 step_id="user",
                 data_schema=vol.Schema({}),
-                errors=errors,
+                errors={"base": self._reason_not_found()},
             )
 
+        options = {
+            address: f"{info[CONF_DEVICE_NAME]} ({address})"
+            for address, info in self._discovered_devices.items()
+        }
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
-                {vol.Required("device"): vol.In(device_options)}
-            ),
-            errors=errors,
+            data_schema=vol.Schema({vol.Required("device"): vol.In(options)}),
         )
+
+    def _find_devices(self) -> dict[str, dict[str, Any]]:
+        """Return devices Home Assistant has seen, recognized by their data.
+
+        The name arrives separately from the data and can be missing.
+        """
+        found = {}
+        for info in bluetooth.async_discovered_service_info(self.hass, connectable=True):
+            key, serial, model_code = JackeryBleClient()._extract_key_from_advertisement(
+                info.manufacturer_data, info.service_data
+            )
+            if key:
+                name = info.name if info.name and info.name != info.address else "HT"
+                found[info.address] = {
+                    CONF_DEVICE_NAME: name,
+                    CONF_DEVICE_SN: serial,
+                    CONF_DEVICE_TYPE: "portable",
+                    CONF_ENCRYPTION_KEY: key,
+                    CONF_MODEL_CODE: model_code,
+                }
+        return found
+
+    async def _scan(self) -> None:
+        """Give adapters and proxies time to find a device."""
+        # Scanners in "auto" mode listen passively, missing half of the data,
+        # unless asked for an active scan. Older Home Assistant versions lack this.
+        request = getattr(bluetooth, "async_request_active_scan", None)
+        scans = [scan_devices(timeout=DEFAULT_SCAN_TIMEOUT)]
+        if request:
+            scans.append(request(self.hass, DEFAULT_SCAN_TIMEOUT))
+        results = await asyncio.gather(*scans, return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception):
+                _LOGGER.warning("Bluetooth scan failed: %r", result)
+        if isinstance(results[0], list):
+            for device in results[0]:
+                if device.device_type == "box" or device.encryption_key:
+                    self._discovered_devices[device.address] = {
+                        CONF_DEVICE_NAME: device.name,
+                        CONF_DEVICE_SN: device.device_sn,
+                        CONF_DEVICE_TYPE: device.device_type,
+                        CONF_ENCRYPTION_KEY: device.encryption_key,
+                        CONF_MODEL_CODE: device.model_code,
+                    }
+
+    def _reason_not_found(self) -> str:
+        """Say which part of Bluetooth discovery failed."""
+        if not bluetooth.async_scanner_count(self.hass, connectable=True):
+            return "no_connectable_adapter"
+        seen = [
+            info
+            for info in bluetooth.async_discovered_service_info(self.hass, connectable=False)
+            if info.name == "HT"
+            or BleUUIDs.SERVICE_DATA in info.service_data
+            or BleUUIDs.SERVICE_DATA in info.service_uuids
+        ]
+        if not seen:
+            return "no_devices_found"
+        for info in seen:
+            _LOGGER.warning(
+                "Saw a Jackery that can't be set up: source=%s connectable=%s rssi=%s "
+                "service data lengths=%s manufacturer data lengths=%s",
+                info.source, info.connectable, info.rssi,
+                {k: len(v) for k, v in info.service_data.items()},
+                [len(v) for v in info.manufacturer_data.values()],
+            )
+        if not any(info.connectable for info in seen):
+            return "not_connectable"
+        return "incomplete_data"

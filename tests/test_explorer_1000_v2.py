@@ -240,3 +240,75 @@ async def test_discovery(hass, unit):
         result = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
     assert result["data"]["encryption_key"] == KEY
     assert result["data"]["model_code"] == 8
+
+
+def seen(name="HT", connectable=True, complete=True):
+    manufacturer, service = advertisement()
+    info = MagicMock(
+        address=ADDRESS, connectable=connectable, rssi=-60, source="proxy", service_uuids=[],
+        # Home Assistant merges packets, so unrelated entries can come first
+        manufacturer_data={0x004C: b"xx", **manufacturer},
+        service_data=service if complete else {},
+    )
+    info.name = name
+    return info
+
+
+@pytest.fixture
+def radio(hass):
+    """Control what Home Assistant's Bluetooth has seen, before and after a scan."""
+    hass.config.components.add("bluetooth")
+    fake = MagicMock(before=[], after=[], scanners=1)
+
+    async def scan(*_):
+        fake.before = fake.after
+
+    def discovered(_, connectable=True):
+        return [i for i in fake.before if i.connectable or not connectable]
+
+    flow = "custom_components.private_jack.config_flow"
+    with (
+        patch(f"{flow}.scan_devices", AsyncMock(return_value=[])),
+        patch.object(bluetooth, "async_request_active_scan", scan),
+        patch.object(bluetooth, "async_discovered_service_info", discovered),
+        patch.object(bluetooth, "async_scanner_count", lambda *_, **__: fake.scanners),
+        patch("custom_components.private_jack.async_setup_entry", return_value=True),
+    ):
+        yield fake
+
+
+@pytest.mark.parametrize("name", ["HT", ADDRESS, ""])
+@pytest.mark.parametrize("needs_scan", [False, True])
+async def test_manual_setup_does_not_need_the_name(hass, radio, name, needs_scan):
+    radio.after = [seen(name)]
+    if not needs_scan:
+        radio.before = radio.after
+    flow = await hass.config_entries.flow.async_init("private_jack", context={"source": "user"})
+    assert not flow["errors"]
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {"device": ADDRESS})
+    assert result["data"]["encryption_key"] == KEY
+    assert result["data"]["device_name"] == "HT"
+
+
+@pytest.mark.parametrize(
+    ("devices", "scanners", "error"),
+    [
+        ([], 0, "no_connectable_adapter"),
+        ([], 1, "no_devices_found"),
+        ([{"connectable": False}], 1, "not_connectable"),
+        ([{"complete": False}], 1, "incomplete_data"),
+    ],
+)
+async def test_manual_setup_explains_failure_and_can_retry(hass, radio, devices, scanners, error):
+    radio.after = [seen(**kwargs) for kwargs in devices]
+    radio.scanners = scanners
+    flow = await hass.config_entries.flow.async_init("private_jack", context={"source": "user"})
+    assert flow["errors"] == {"base": error}
+    assert error in json.loads(
+        open("custom_components/private_jack/translations/en.json").read()
+    )["config"]["error"]
+
+    radio.after = [seen()]
+    radio.scanners = 1
+    flow = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+    assert flow["step_id"] == "user" and not flow["errors"]

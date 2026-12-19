@@ -119,7 +119,16 @@ class JackeryBleClient:
 
     def _extract_key_from_advertisement(self, manufacturer_data: Dict,
                                         service_data: Dict) -> tuple:
-        """Extract encryption key from BLE advertisement data."""
+        """Extract the key, trying each manufacturer entry: merged data can hold several."""
+        for mfr_id, mfr_bytes in (manufacturer_data or {}).items():
+            result = self._extract_key_from_entry({mfr_id: mfr_bytes}, service_data or {})
+            if result[0]:
+                return result
+        return None, None, None
+
+    def _extract_key_from_entry(self, manufacturer_data: Dict,
+                                service_data: Dict) -> tuple:
+        """Extract encryption key using one manufacturer entry."""
         try:
             from .key_derivation import rc4_crypt, xor_with_byte, SALT_RC4, SALT_KEY
             import base64

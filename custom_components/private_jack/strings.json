@@ -14,8 +14,10 @@
       }
     },
     "error": {
-      "scan_failed": "Bluetooth scan failed. Make sure Bluetooth is enabled.",
-      "no_devices_found": "No Jackery devices found. Make sure the device is powered on and nearby."
+      "no_devices_found": "Home Assistant can't see the Jackery. Check that its Bluetooth icon is flashing and that no app is connected to it, then submit to scan again.",
+      "no_connectable_adapter": "Home Assistant has no Bluetooth adapter or proxy that can make connections. Check the Bluetooth integration, and set ESPHome proxies to allow active connections.",
+      "not_connectable": "A proxy can see the Jackery, but nothing in range can connect to it. Allow active connections on the nearest ESPHome proxy, then submit to scan again.",
+      "incomplete_data": "Home Assistant can see the Jackery but is missing part of its broadcast. Set the Bluetooth adapter or proxy to active scanning, then submit to scan again."
     },
     "flow_title": "{name}",
     "abort": {
