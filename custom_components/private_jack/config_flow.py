@@ -5,6 +5,7 @@ from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components.bluetooth import BluetoothServiceInfoBleak
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.core import HomeAssistant
 
@@ -18,7 +19,7 @@ from .const import (
     CONF_MODEL_CODE,
     DEFAULT_SCAN_TIMEOUT,
 )
-from .lib.ble_client import scan_devices
+from .lib.ble_client import JackeryBleClient, scan_devices
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +32,43 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._discovered_devices: dict[str, dict[str, Any]] = {}
 
+    async def async_step_bluetooth(
+        self, discovery_info: BluetoothServiceInfoBleak
+    ) -> ConfigFlowResult:
+        """Handle a device found by Home Assistant."""
+        await self.async_set_unique_id(discovery_info.address)
+        self._abort_if_unique_id_configured()
+        key, serial, model_code = JackeryBleClient()._extract_key_from_advertisement(
+            discovery_info.manufacturer_data, discovery_info.service_data
+        )
+        if not key:
+            return self.async_abort(reason="not_supported")
+        self._discovered_devices[discovery_info.address] = {
+            CONF_DEVICE_NAME: discovery_info.name,
+            CONF_DEVICE_SN: serial,
+            CONF_DEVICE_TYPE: "portable",
+            CONF_ENCRYPTION_KEY: key,
+            CONF_MODEL_CODE: model_code,
+        }
+        self.context["title_placeholders"] = {"name": f"Jackery {discovery_info.name}"}
+        return await self.async_step_confirm()
+
+    async def async_step_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask before adding a discovered device."""
+        address, info = next(iter(self._discovered_devices.items()))
+        if user_input is not None:
+            return self.async_create_entry(
+                title=info[CONF_DEVICE_NAME],
+                data={CONF_DEVICE_ADDRESS: address, **info},
+            )
+        self._set_confirm_only()
+        return self.async_show_form(
+            step_id="confirm",
+            description_placeholders={"name": info[CONF_DEVICE_NAME], "address": address},
+        )
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -41,7 +79,7 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
             address = user_input["device"]
             device_info = self._discovered_devices[address]
 
-            await self.async_set_unique_id(address)
+            await self.async_set_unique_id(address, raise_on_progress=False)
             self._abort_if_unique_id_configured()
 
             return self.async_create_entry(
@@ -71,6 +109,9 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
         device_options = {}
 
         for device in devices:
+            if device.device_type != "box" and not device.encryption_key:
+                _LOGGER.debug("Skipping %s: no usable advertisement", device.address)
+                continue
             self._discovered_devices[device.address] = {
                 CONF_DEVICE_NAME: device.name,
                 CONF_DEVICE_SN: device.device_sn,
@@ -84,6 +125,7 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
             device_options[device.address] = label
 
         if not device_options:
+            errors.setdefault("base", "no_devices_found")
             return self.async_show_form(
                 step_id="user",
                 data_schema=vol.Schema({}),

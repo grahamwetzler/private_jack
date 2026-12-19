@@ -81,6 +81,7 @@ async def async_setup_entry(
     entities = [
         JackeryBleSelect(coordinator, description, config_entry)
         for description in SELECT_DESCRIPTIONS
+        if description.state_key in coordinator.data
     ]
     async_add_entities(entities)
 
@@ -135,4 +136,6 @@ class JackeryBleSelect(CoordinatorEntity[JackeryBleCoordinator], SelectEntity):
         cmd = self.entity_description.command_fn(
             self.coordinator.command_builder, value
         )
-        await self.coordinator.send_control_command(cmd)
+        await self.coordinator.send_control_command(
+            cmd, self.entity_description.state_key, value
+        )

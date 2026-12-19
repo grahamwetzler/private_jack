@@ -3,6 +3,10 @@
   "name": "Private Jack",
   "bluetooth": [
     {
+      "service_data_uuid": "0000bdee-0000-1000-8000-00805f9b34fb",
+      "connectable": true
+    },
+    {
       "local_name": "HT"
     },
     {
@@ -14,10 +18,16 @@
   ],
   "codeowners": [],
   "config_flow": true,
-  "dependencies": ["bluetooth"],
-  "documentation": "https://github.com/porcupin26/private_jack",
+  "dependencies": [
+    "bluetooth"
+  ],
+  "documentation": "https://github.com/grahamwetzler/private_jack",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/porcupin26/private_jack/issues",
-  "requirements": ["bleak>=0.21.0", "bleak-retry-connector>=3.1.0", "pycryptodome>=3.19.0"],
-  "version": "1.0.7"
+  "requirements": [
+    "bleak>=0.21.0",
+    "bleak-retry-connector>=3.1.0",
+    "pycryptodome>=3.19.0"
+  ],
+  "version": "1.0.8"
 }

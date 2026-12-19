@@ -1,0 +1,242 @@
+"""Explorer 1000 v2 tests against a fake unit, using made-up identifiers."""
+
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from homeassistant.components import bluetooth
+from homeassistant.config_entries import SOURCE_BLUETOOTH, ConfigEntryState
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.private_jack import coordinator as coordinator_module
+from custom_components.private_jack.diagnostics import async_get_config_entry_diagnostics
+from custom_components.private_jack.lib.ble_client import BleUUIDs, JackeryBleClient
+from custom_components.private_jack.lib.crypto import PortableRC4Encryption
+from custom_components.private_jack.lib.key_derivation import derive_encryption_key, rc4_crypt
+from custom_components.private_jack.lib.crc import crc16_bytes
+
+ADDRESS = "AA:BB:CC:DD:EE:FF"
+SERIAL = "ABC123456789012"
+GUID = bytes.fromhex("010203040506")
+KEY = derive_encryption_key(SERIAL, GUID)
+# Read from an Explorer 1000 v2 on 2026-12-19
+STATUS = {
+    "ip": 0, "it": 0, "op": 0, "ot": 999, "pal": 0, "rb": 100, "bs": 0, "bt": 190,
+    "acip": 0, "cip": 0, "acov": 0, "acohz": 0, "ec": 0, "ta": 0, "pm": 720, "pmb": 0,
+    "odc": 0, "sltb": 2, "ast": 120, "cs": 0, "lps": 0, "oac": 0, "lm": 0, "acpss": 0,
+    "acpsp": 0, "sfc": 0,
+}
+
+
+def advertisement():
+    body = (8).to_bytes(2, "big") + GUID + bytes([100, 0, 3])
+    masked = bytes(b ^ 0x5A for b in body) + b"\x5a"
+    sealed = rc4_crypt(masked + bytes.fromhex(crc16_bytes(masked)), b"ABC89012LYx*G!6u9#")
+    company = int.from_bytes(b"\x02" + SERIAL[:1].encode(), "little")
+    return {company: SERIAL[1:].encode()}, {BleUUIDs.SERVICE_DATA: sealed}
+
+
+class FakeUnit:
+    """Answers like the battery, in pages split over 20-byte notifications."""
+
+    def __init__(self):
+        self.status = dict(STATUS)
+        self.crypto = PortableRC4Encryption(KEY, key_is_base64=True)
+        self.silent = False
+        self.ignore_next = 0
+        self.ignore_settings = False
+        self.clients = []
+
+    async def connect(self, *args, **kwargs):
+        client = MagicMock(is_connected=True)
+        client.start_notify = AsyncMock(side_effect=lambda _, cb: setattr(client, "notify", cb))
+        client.stop_notify = AsyncMock()
+        client.write_gatt_char = AsyncMock(
+            side_effect=lambda _, data, response: self.receive(client, data)
+        )
+
+        async def disconnect():
+            client.is_connected = False
+
+        client.disconnect = AsyncMock(side_effect=disconnect)
+        self.clients.append(client)
+        return client
+
+    def send(self, client, header, payload):
+        frame = bytes.fromhex(self.crypto.encrypt((b"\xdf\xec" + header + payload).hex()))
+        for i in range(0, len(frame), 20):
+            client.notify(None, bytearray(frame[i : i + 20]))
+
+    def receive(self, client, data):
+        if self.silent:
+            return
+        if self.ignore_next:
+            self.ignore_next -= 1
+            return
+        command = bytes.fromhex(self.crypto.decrypt(data))
+        action, kind, body = command[1], command[2], command[4:]
+        if kind == 4:
+            changes = json.loads(body)
+            if not self.ignore_settings:
+                self.status.update(changes)
+            self.send(client, bytes([0, action, 4, len(body)]), body)
+            push = b'{"op":1}'
+            self.send(client, bytes([0, 0, 4, len(push)]), push)
+        elif kind == 3:
+            payload = json.dumps(self.status, separators=(",", ":")).encode()
+            pages = [payload[i : i + 100] for i in range(0, len(payload), 100)]
+            for number, page in enumerate(pages, 1):
+                head = bytes([0x80, action, 3, len(page)])
+                self.send(client, head + number.to_bytes(2, "big") + len(pages).to_bytes(2, "big"), page)
+
+
+@pytest.fixture
+def unit():
+    fake = FakeUnit()
+    manufacturer, service = advertisement()
+    info = MagicMock(manufacturer_data=manufacturer, service_data=service)
+    with (
+        patch.object(coordinator_module, "establish_connection", fake.connect),
+        patch.object(coordinator_module, "async_ble_device_from_address", return_value=MagicMock()),
+        patch.object(coordinator_module, "async_last_service_info", return_value=info),
+        patch.object(coordinator_module, "REPLY_TIMEOUT", 0.8),
+        patch.object(coordinator_module, "RESEND_EVERY", 0.05),
+        patch.object(coordinator_module, "ECHO_TIMEOUT", 0.2),
+        patch.object(coordinator_module, "CONFIRM_DELAY", 0),
+    ):
+        yield fake
+
+
+@pytest.fixture
+async def entry(hass, unit):
+    hass.config.components.add("bluetooth")
+    config = MockConfigEntry(
+        domain="private_jack",
+        unique_id=ADDRESS,
+        data={
+            "device_address": ADDRESS, "device_name": "HT", "device_sn": SERIAL,
+            "device_type": "portable", "encryption_key": KEY, "model_code": 8,
+        },
+    )
+    config.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config.entry_id)
+    await hass.async_block_till_done()
+    yield config
+    if config.state is ConfigEntryState.LOADED:
+        await hass.config_entries.async_unload(config.entry_id)
+
+
+def coordinator_of(hass, entry):
+    return hass.data["private_jack"][entry.entry_id]
+
+
+def state(hass, platform, key):
+    entity_id = er.async_get(hass).async_get_entity_id(platform, "private_jack", f"{ADDRESS}_{key}")
+    return hass.states.get(entity_id).state if entity_id else None
+
+
+async def test_reads_status(hass, entry):
+    assert state(hass, "sensor", "rb") == "100"
+    assert state(hass, "sensor", "bt") == "19.0"
+    assert state(hass, "sensor", "ot") == "unknown"
+    assert state(hass, "select", "energy_saving") == "12 hours"
+    assert state(hass, "switch", "ac_output") == "off"
+    assert state(hass, "switch", "ups_mode") is None
+
+
+async def test_silent_connection_is_replaced(hass, entry, unit):
+    coordinator = coordinator_of(hass, entry)
+    assert len(unit.clients) == 1
+    unit.clients[0].write_gatt_char.side_effect = None
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success and coordinator.misses == 0
+    assert len(unit.clients) == 2
+    assert not unit.clients[0].is_connected
+
+
+async def test_ignored_request_is_resent_on_the_same_connection(hass, entry, unit):
+    coordinator = coordinator_of(hass, entry)
+    unit.ignore_next = 2
+    unit.status["rb"] = 99
+    await coordinator.async_refresh()
+    assert state(hass, "sensor", "rb") == "99"
+    assert len(unit.clients) == 1
+
+
+async def test_unavailable_after_three_misses_then_recovers(hass, entry, unit):
+    coordinator = coordinator_of(hass, entry)
+    unit.silent = True
+    for expected in (True, True, False):
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success is expected
+    assert not any(client.is_connected for client in unit.clients)
+    unit.silent = False
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+
+
+@pytest.mark.parametrize(
+    ("platform", "key", "service", "data", "prop", "value"),
+    [
+        ("switch", "ac_output", "turn_on", {}, "oac", 1),
+        ("switch", "dc_output", "turn_on", {}, "odc", 1),
+        ("select", "light_mode", "select_option", {"option": "low"}, "lm", 1),
+    ],
+)
+async def test_controls(hass, entry, unit, platform, key, service, data, prop, value):
+    entity_id = er.async_get(hass).async_get_entity_id(platform, "private_jack", f"{ADDRESS}_{key}")
+    call = {"entity_id": entity_id, **data}
+    await hass.services.async_call(platform, service, call, blocking=True)
+    assert unit.status[prop] == value
+    assert state(hass, platform, key) == data.get("option", "on")
+
+    unit.status[prop] = 0
+    unit.ignore_settings = True
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(platform, service, call, blocking=True)
+    assert state(hass, platform, key) == "off"
+
+    unit.silent = True
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(platform, service, call, blocking=True)
+
+
+async def test_unload_disconnects(hass, entry, unit):
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert not any(client.is_connected for client in unit.clients)
+
+
+async def test_diagnostics_hide_identifiers(hass, entry):
+    text = json.dumps(await async_get_config_entry_diagnostics(hass, entry))
+    assert '"rb": 100' in text
+    assert not any(secret in text for secret in (ADDRESS, SERIAL, KEY))
+
+
+def test_damaged_advertisement_gives_no_key():
+    manufacturer, service = advertisement()
+    extract = JackeryBleClient()._extract_key_from_advertisement
+    assert extract(manufacturer, service) == (KEY, SERIAL, 8)
+    data = service[BleUUIDs.SERVICE_DATA]
+    broken = {BleUUIDs.SERVICE_DATA: bytes([data[0] ^ 1]) + data[1:]}
+    assert extract(manufacturer, broken) == (None, None, None)
+
+
+async def test_discovery(hass, unit):
+    hass.config.components.add("bluetooth")
+    manufacturer, service = advertisement()
+    info = MagicMock(
+        spec=bluetooth.BluetoothServiceInfoBleak, address=ADDRESS,
+        manufacturer_data=manufacturer, service_data=service,
+    )
+    info.name = "HT"
+    flow = await hass.config_entries.flow.async_init(
+        "private_jack", context={"source": SOURCE_BLUETOOTH}, data=info
+    )
+    assert flow["step_id"] == "confirm"
+    with patch("custom_components.private_jack.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+    assert result["data"]["encryption_key"] == KEY
+    assert result["data"]["model_code"] == 8

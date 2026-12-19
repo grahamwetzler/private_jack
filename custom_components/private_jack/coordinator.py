@@ -1,17 +1,21 @@
 """DataUpdateCoordinator for Private Jack."""
 
 import asyncio
-import json
 import logging
 import time
 from datetime import timedelta
 from typing import Any, Optional
 
 from bleak import BleakClient
+from bleak.exc import BleakError
 from bleak_retry_connector import establish_connection
 
-from homeassistant.components.bluetooth import async_ble_device_from_address
+from homeassistant.components.bluetooth import (
+    async_ble_device_from_address,
+    async_last_service_info,
+)
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -23,11 +27,22 @@ from .const import (
     CONF_MODEL_CODE,
     DEFAULT_UPDATE_INTERVAL,
 )
-from .lib.ble_client import JackeryBleClient, JackeryDevice
+from .lib.ble_client import JackeryBleClient
 from .lib.commands import CommandBuilder
-from .lib.parser import DeviceDataParser
 
 _LOGGER = logging.getLogger(__name__)
+
+CONNECT_TIMEOUT = 60
+REPLY_TIMEOUT = 25
+RESEND_EVERY = 4
+ECHO_TIMEOUT = 5
+DISCONNECT_TIMEOUT = 10
+CONFIRM_READS = 3
+CONFIRM_DELAY = 0.5
+MISSES_BEFORE_UNAVAILABLE = 3
+
+# UpdateFailed is a HomeAssistantError; RuntimeError comes from JackeryBleClient.
+ERRORS = (BleakError, EOFError, OSError, RuntimeError, TimeoutError, UpdateFailed)
 
 
 class JackeryBleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -48,8 +63,8 @@ class JackeryBleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._client: Optional[JackeryBleClient] = None
         self._command_builder = CommandBuilder(self._device_type)
-        self._parser = DeviceDataParser(self._device_type)
-        self._connected = False
+        self._lock = asyncio.Lock()
+        self.misses = 0
 
     @property
     def device_name(self) -> str:
@@ -71,111 +86,161 @@ class JackeryBleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def command_builder(self) -> CommandBuilder:
         return self._command_builder
 
-    async def _ensure_connected(self) -> bool:
-        """Ensure BLE connection is active, reconnecting if needed."""
-        if self._client and self._client.is_connected:
-            return True
+    def _refresh_key(self) -> None:
+        """Take the key from the latest advertisement, as a reset can change it."""
+        info = async_last_service_info(self.hass, self._address, connectable=True)
+        if info is None or self._device_type == "box":
+            return
+        key, _, model_code = JackeryBleClient()._extract_key_from_advertisement(
+            info.manufacturer_data, info.service_data
+        )
+        if key:
+            self._encryption_key = key
+            self._model_code = model_code
 
+    async def _connect(self) -> None:
+        """Open a new connection."""
         _LOGGER.debug("Connecting to %s (%s)", self._device_name, self._address)
-
         ble_device = async_ble_device_from_address(self.hass, self._address, connectable=True)
         if not ble_device:
-            self._connected = False
             raise UpdateFailed(
-                f"Device {self._device_name} ({self._address}) not found by HA Bluetooth"
+                f"{self._device_name} ({self._address}) is out of Bluetooth range, "
+                "its Bluetooth is off, or another app is connected to it"
             )
-
-        self._client = JackeryBleClient(
+        self._refresh_key()
+        jackery_client = JackeryBleClient(
             encryption_key=self._encryption_key,
             device_type=self._device_type,
-            key_is_base64=True if self._encryption_key else False,
+            key_is_base64=bool(self._encryption_key),
             model_code=self._model_code,
         )
-
-        client = await establish_connection(
-            BleakClient, ble_device, self._device_name
-        )
-
-        success = await self._client.connect_with_client(client, self._device_name)
-        if not success:
-            self._connected = False
-            raise UpdateFailed(f"Failed to connect to {self._device_name}")
-
-        self._connected = True
-
-        # Sync time after connecting
+        client = await establish_connection(BleakClient, ble_device, self._device_name)
+        ready = False
         try:
-            utc_offset = -time.timezone if time.daylight == 0 else -time.altzone
-            cmd = self._command_builder.sync_time(utc_offset)
-            await self._client.send_command(cmd, wait_response=False)
-        except Exception as e:
-            _LOGGER.debug("Time sync failed: %s", e)
+            ready = await jackery_client.connect_with_client(client, self._device_name)
+        finally:
+            if not ready:
+                await client.disconnect()
+        if not ready:
+            raise UpdateFailed(f"Failed to connect to {self._device_name}")
+        self._client = jackery_client
 
-        return True
+    async def _drop(self) -> None:
+        """Close the connection, so the next request starts with a fresh one."""
+        client, self._client = self._client, None
+        if client:
+            try:
+                async with asyncio.timeout(DISCONNECT_TIMEOUT):
+                    await client.disconnect()
+            except TimeoutError:
+                _LOGGER.debug("Disconnecting took too long")
+
+    async def _read_status(self) -> dict[str, Any]:
+        """Read all properties over the current or a new connection."""
+        is_new = not (self._client and self._client.is_connected)
+        if is_new:
+            await self._drop()
+            async with asyncio.timeout(CONNECT_TIMEOUT):
+                await self._connect()
+
+        cmd = self._command_builder.query_device_property()
+        if self._client.needs_detection:
+            responses = await self._client.send_command_collect_all(cmd, collect_time=2.0)
+        else:
+            responses = [await self._client.request(cmd, REPLY_TIMEOUT, RESEND_EVERY)]
+        data = {
+            key: value
+            for response in responses
+            if "raw_hex" not in response
+            for key, value in response.items()
+            if not key.startswith("_")
+        }
+        if not data:
+            raise RuntimeError("No response from device")
+        _LOGGER.debug("Device data: %s", data)
+
+        if is_new:
+            # After the first reply, so this can't get in the way of reading.
+            try:
+                utc_offset = -time.timezone if time.daylight == 0 else -time.altzone
+                await self._client.send_command(
+                    self._command_builder.sync_time(utc_offset), wait_response=False
+                )
+            except RuntimeError as err:
+                _LOGGER.debug("Time sync failed: %s", err)
+        return data
+
+    async def _read_or_drop(self) -> dict[str, Any]:
+        """Read status. Any failure closes the connection.
+
+        A link can stay up while the unit has stopped answering, and would
+        otherwise block every later poll.
+        """
+        done = False
+        try:
+            data = await self._read_status()
+            done = True
+            return data
+        finally:
+            if not done:
+                await self._drop()
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from the device."""
-        try:
-            await self._ensure_connected()
-        except Exception as err:
-            raise UpdateFailed(f"Connection failed: {err}") from err
-
-        cmd = self._command_builder.query_device_property()
-
-        try:
-            responses = await self._client.send_command_collect_all(
-                cmd, timeout=5.0, collect_time=2.0
-            )
-        except RuntimeError as err:
-            self._connected = False
-            raise UpdateFailed(f"Communication error: {err}") from err
-
-        if not responses:
-            raise UpdateFailed("No response from device")
-
-        merged_data: dict[str, Any] = {}
-        for response in responses:
+        async with self._lock:
+            was_connected = bool(self._client and self._client.is_connected)
             try:
-                if isinstance(response, dict):
-                    if "raw_hex" in response:
-                        hex_data = response["raw_hex"]
-                        ascii_data = bytes.fromhex(hex_data).decode('utf-8')
-                        data = json.loads(ascii_data)
-                        merged_data.update(data)
-                    else:
-                        # Filter out internal metadata keys
-                        merged_data.update(
-                            {k: v for k, v in response.items() if not k.startswith("_")}
-                        )
-                elif isinstance(response, str):
-                    ascii_data = bytes.fromhex(response).decode('utf-8')
-                    data = json.loads(ascii_data)
-                    merged_data.update(data)
-            except Exception as e:
-                _LOGGER.debug("Parse error for response: %s", e)
+                try:
+                    data = await self._read_or_drop()
+                except ERRORS as err:
+                    if not was_connected:
+                        raise
+                    _LOGGER.debug("Connection stopped working (%r); reconnecting", err)
+                    data = await self._read_or_drop()
+            except ERRORS as err:
+                self.misses += 1
+                reason = str(err) or "no reply from the device"
+                if self.data and self.misses < MISSES_BEFORE_UNAVAILABLE:
+                    _LOGGER.debug("Missed poll %d: %s", self.misses, reason)
+                    return self.data
+                raise UpdateFailed(reason) from err
+        self.misses = 0
+        return data
 
-        if not merged_data:
-            raise UpdateFailed("Could not parse device response")
-
-        _LOGGER.debug("Device data: %s", merged_data)
-        return merged_data
-
-    async def send_control_command(self, command_hex: str) -> bool:
-        """Send a control command to the device."""
-        try:
-            await self._ensure_connected()
-            await self._client.send_command(command_hex, wait_response=False)
-            await asyncio.sleep(0.5)
-            # Refresh data after command
-            await self.async_request_refresh()
-            return True
-        except Exception as e:
-            _LOGGER.error("Failed to send command: %s", e)
-            return False
+    async def send_control_command(
+        self, command_hex: str, state_key: str, value: int
+    ) -> None:
+        """Change a setting, and raise unless the device reports the new value."""
+        async with self._lock:
+            try:
+                if not (self._client and self._client.is_connected):
+                    await self._read_or_drop()
+                try:
+                    reply = await self._client.request(command_hex, ECHO_TIMEOUT)
+                    _LOGGER.debug("Command reply: %s", reply)
+                except TimeoutError:
+                    _LOGGER.debug("No reply to the command; checking status")
+                for attempt in range(CONFIRM_READS):
+                    if attempt:
+                        await asyncio.sleep(CONFIRM_DELAY)
+                    data = await self._read_or_drop()
+                    if data.get(state_key) == value:
+                        break
+            except ERRORS as err:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="command_failed",
+                    translation_placeholders={"error": str(err) or "no reply"},
+                ) from err
+        self.misses = 0
+        self.async_set_updated_data(data)
+        if data.get(state_key) != value:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="not_applied"
+            )
 
     async def async_shutdown(self) -> None:
         """Disconnect on shutdown."""
-        if self._client:
-            await self._client.disconnect()
-            self._client = None
-            self._connected = False
+        await super().async_shutdown()
+        async with self._lock:
+            await self._drop()

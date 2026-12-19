@@ -71,6 +71,7 @@ class JackeryBleClient:
         self._packet_buffer: dict = {}
         self._expected_packets: int = 0
         self._encryption_logged: bool = False
+        self._partial: bytes = b""
 
     async def scan(self, timeout: float = 10.0,
                    name_filter: Optional[str] = None) -> list[JackeryDevice]:
@@ -88,7 +89,10 @@ class JackeryBleClient:
                     name_upper.startswith(prefix) or prefix in name_upper
                     for prefix in JACKERY_DEVICE_NAMES
                 )
-            if is_jackery and device.address not in devices_dict:
+            known = devices_dict.get(device.address)
+            # Units also send advertisements without the data the key comes from,
+            # so keep looking until one has it.
+            if is_jackery and (known is None or known.encryption_key is None):
                 device_type = "box" if "BOX" in name_upper else "portable"
                 mfr_data = dict(advertisement_data.manufacturer_data) if advertisement_data.manufacturer_data else None
                 svc_data = dict(advertisement_data.service_data) if advertisement_data.service_data else None
@@ -161,7 +165,7 @@ class JackeryBleClient:
             expected_crc = decrypted_hex[-4:]
             actual_crc = crc16(data_for_crc)
             if actual_crc.upper() != expected_crc.upper():
-                pass  # CRC failed but continue
+                return None, None, None  # A key from damaged data never works
 
             if len(data_for_crc) < 4:
                 return None, None, None
@@ -355,7 +359,7 @@ class JackeryBleClient:
     def _handle_notification(self, sender: BleakGATTCharacteristic, data: bytes):
         """Handle incoming BLE notifications."""
         if self.encryption:
-            decrypted = self.encryption.decrypt(data)
+            decrypted = self._decrypt(bytes(data))
             if decrypted:
                 if not self._encryption_logged and isinstance(self.encryption, AutoDetectEncryption) and self.encryption.detected_type:
                     _LOGGER.debug("Detected encryption type: %s", self.encryption.detected_type)
@@ -372,6 +376,22 @@ class JackeryBleClient:
         else:
             self._last_response = data.hex()
             self._response_event.set()
+
+    def _decrypt(self, data: bytes) -> Optional[str]:
+        """Decrypt a notification, joining frames split by a small Bluetooth MTU."""
+        if not isinstance(self.encryption, PortableRC4Encryption):
+            return self.encryption.decrypt(data)
+        joined = self._partial + data
+        for candidate in (joined, data):
+            decrypted = self.encryption.decrypt(candidate)
+            if decrypted:
+                self._partial = b""
+                return decrypted
+        if self.encryption.starts_frame(joined) and len(joined) <= 268:
+            self._partial = joined
+        else:
+            self._partial = b""
+        return None
 
     def _handle_multi_packet(self, decrypted: str):
         try:
@@ -390,7 +410,7 @@ class JackeryBleClient:
                 self._last_response = combined
                 self._response_event.set()
                 if self._notification_callback:
-                    self._parse_and_callback_raw(combined)
+                    self._parse_and_callback_raw(combined, int(decrypted[2:4], 16))
         except Exception as e:
             _LOGGER.debug("Multi-packet parse error: %s", e)
 
@@ -407,22 +427,27 @@ class JackeryBleClient:
                     parsed = json.loads(ascii_data)
                     if isinstance(parsed, dict):
                         parsed['_actionId'] = action_id
+                        parsed['_result'] = int(decrypted[0:2], 16) & 0x7F
                         self._notification_callback(parsed)
                     else:
                         self._notification_callback({"raw_hex": decrypted, "_actionId": action_id})
                 else:
                     self._notification_callback({"raw_hex": decrypted, "_actionId": action_id})
             else:
-                self._notification_callback({"raw_hex": decrypted, "_actionId": action_id})
+                self._notification_callback({
+                    "raw_hex": decrypted, "_actionId": action_id,
+                    "_result": int(decrypted[0:2], 16) & 0x7F,
+                })
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as e:
             _LOGGER.debug("JSON parse error: %s", e)
             self._notification_callback({"raw_hex": decrypted})
 
-    def _parse_and_callback_raw(self, combined_hex: str):
+    def _parse_and_callback_raw(self, combined_hex: str, action_id: int):
         try:
             ascii_data = bytes.fromhex(combined_hex).decode('utf-8')
             parsed = json.loads(ascii_data)
             if isinstance(parsed, dict):
+                parsed['_actionId'] = action_id
                 self._notification_callback(parsed)
             else:
                 self._notification_callback({"raw_hex": combined_hex})
@@ -482,6 +507,43 @@ class JackeryBleClient:
             except asyncio.TimeoutError:
                 continue
         return None
+
+    @property
+    def needs_detection(self) -> bool:
+        """Whether the encryption type still has to be found by trial."""
+        return isinstance(self.encryption, AutoDetectEncryption) and not self.encryption.detected_type
+
+    async def request(
+        self, command_hex: str, timeout: float, resend_every: Optional[float] = None
+    ) -> Dict[str, Any]:
+        """Send a command and return the reply to it as soon as it is complete.
+
+        Replies carry the command's action ID, so other messages are skipped.
+        An Explorer 1000 v2 can ignore or sit on the first request after connecting
+        and only answer once asked again; resend_every covers that for reads.
+        """
+        if not self.encryption:
+            raise RuntimeError("No encryption key")
+        action_id = int(command_hex[6:8], 16)
+        reply: asyncio.Future = asyncio.get_running_loop().create_future()
+
+        def on_message(data: dict):
+            if data.get("_actionId") == action_id and not reply.done():
+                reply.set_result(data)
+
+        original_callback = self._notification_callback
+        self._notification_callback = on_message
+        self._packet_buffer = {}
+        self._partial = b""
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    await self.send_command(command_hex, wait_response=False)
+                    done, _ = await asyncio.wait({reply}, timeout=resend_every)
+                    if done:
+                        return reply.result()
+        finally:
+            self._notification_callback = original_callback
 
     async def send_command_collect_all(self, command_hex: str,
                                        timeout: float = 5.0,

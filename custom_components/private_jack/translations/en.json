@@ -7,44 +7,118 @@
         "data": {
           "device": "Device"
         }
+      },
+      "confirm": {
+        "title": "Private Jack",
+        "description": "Add {name} ({address})? Home Assistant keeps the device's only Bluetooth connection, so the Jackery app can't use Bluetooth with it at the same time."
       }
     },
     "error": {
       "scan_failed": "Bluetooth scan failed. Make sure Bluetooth is enabled.",
       "no_devices_found": "No Jackery devices found. Make sure the device is powered on and nearby."
+    },
+    "flow_title": "{name}",
+    "abort": {
+      "already_configured": "This device is already set up.",
+      "already_in_progress": "Setup is already in progress for this device.",
+      "not_supported": "This Jackery model is not supported."
     }
   },
   "entity": {
     "sensor": {
-      "battery_level": { "name": "Battery Level" },
-      "battery_temperature": { "name": "Battery Temperature" },
-      "total_input_power": { "name": "Total Input Power" },
-      "total_output_power": { "name": "Total Output Power" },
-      "ac_input_power": { "name": "AC Input Power" },
-      "ac_output_power": { "name": "AC Output Power" },
-      "dc_solar_input_power": { "name": "DC/Solar Input Power" },
-      "solar_input_power": { "name": "Solar Input Power" },
-      "high_pv_input_power": { "name": "High PV Input Power" },
-      "grid_input_power": { "name": "Grid Input Power" },
-      "generator_input_power": { "name": "Generator Input Power" },
-      "ac_output_voltage": { "name": "AC Output Voltage" },
-      "ac_output_frequency": { "name": "AC Output Frequency" },
-      "energy_saving": { "name": "Energy Saving Timer" },
-      "error_code": { "name": "Error Code" }
+      "battery_level": {
+        "name": "Battery Level"
+      },
+      "battery_temperature": {
+        "name": "Battery Temperature"
+      },
+      "total_input_power": {
+        "name": "Total Input Power"
+      },
+      "total_output_power": {
+        "name": "Total Output Power"
+      },
+      "ac_input_power": {
+        "name": "AC Input Power"
+      },
+      "ac_output_power": {
+        "name": "AC Output Power"
+      },
+      "dc_solar_input_power": {
+        "name": "DC/Solar Input Power"
+      },
+      "solar_input_power": {
+        "name": "Solar Input Power"
+      },
+      "high_pv_input_power": {
+        "name": "High PV Input Power"
+      },
+      "grid_input_power": {
+        "name": "Grid Input Power"
+      },
+      "generator_input_power": {
+        "name": "Generator Input Power"
+      },
+      "ac_output_voltage": {
+        "name": "AC Output Voltage"
+      },
+      "ac_output_frequency": {
+        "name": "AC Output Frequency"
+      },
+      "energy_saving": {
+        "name": "Energy Saving Timer"
+      },
+      "error_code": {
+        "name": "Error Code"
+      },
+      "time_to_full": {
+        "name": "Time to Full"
+      },
+      "time_to_empty": {
+        "name": "Time to Empty"
+      }
     },
     "switch": {
-      "ac_output": { "name": "AC Output" },
-      "dc_output": { "name": "DC Output" },
-      "usb_output": { "name": "USB Output" },
-      "car_output": { "name": "Car Output" },
-      "ups_mode": { "name": "UPS Mode" },
-      "super_charge": { "name": "Super Charge" }
+      "ac_output": {
+        "name": "AC Output"
+      },
+      "dc_output": {
+        "name": "DC Output"
+      },
+      "usb_output": {
+        "name": "USB Output"
+      },
+      "car_output": {
+        "name": "Car Output"
+      },
+      "ups_mode": {
+        "name": "UPS Mode"
+      },
+      "super_charge": {
+        "name": "Super Charge"
+      }
     },
     "select": {
-      "light_mode": { "name": "Light Mode" },
-      "charge_mode": { "name": "Charge Mode" },
-      "battery_save": { "name": "Battery Save" },
-      "energy_saving": { "name": "Energy Saving" }
+      "light_mode": {
+        "name": "Light Mode"
+      },
+      "charge_mode": {
+        "name": "Charge Mode"
+      },
+      "battery_save": {
+        "name": "Battery Save"
+      },
+      "energy_saving": {
+        "name": "Energy Saving"
+      }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Could not control the Jackery: {error}"
+    },
+    "not_applied": {
+      "message": "The Jackery answered but did not apply the change."
     }
   }
 }

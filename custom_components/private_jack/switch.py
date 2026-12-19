@@ -63,6 +63,7 @@ SWITCH_DESCRIPTIONS: list[JackerySwitchEntityDescription] = [
         key="ups_mode",
         translation_key="ups_mode",
         icon="mdi:battery-charging",
+        entity_registry_enabled_default=False,
         state_key="ups",
         command_on=lambda cb: cb.set_ups_mode(True),
         command_off=lambda cb: cb.set_ups_mode(False),
@@ -71,6 +72,7 @@ SWITCH_DESCRIPTIONS: list[JackerySwitchEntityDescription] = [
         key="super_charge",
         translation_key="super_charge",
         icon="mdi:lightning-bolt",
+        entity_registry_enabled_default=False,
         state_key="sfc",
         command_on=lambda cb: cb.set_super_charge(True),
         command_off=lambda cb: cb.set_super_charge(False),
@@ -89,6 +91,7 @@ async def async_setup_entry(
     entities = [
         JackeryBleSwitch(coordinator, description, config_entry)
         for description in SWITCH_DESCRIPTIONS
+        if description.state_key in coordinator.data
     ]
     async_add_entities(entities)
 
@@ -134,9 +137,9 @@ class JackeryBleSwitch(CoordinatorEntity[JackeryBleCoordinator], SwitchEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the switch on."""
         cmd = self.entity_description.command_on(self.coordinator.command_builder)
-        await self.coordinator.send_control_command(cmd)
+        await self.coordinator.send_control_command(cmd, self.entity_description.state_key, 1)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the switch off."""
         cmd = self.entity_description.command_off(self.coordinator.command_builder)
-        await self.coordinator.send_control_command(cmd)
+        await self.coordinator.send_control_command(cmd, self.entity_description.state_key, 0)

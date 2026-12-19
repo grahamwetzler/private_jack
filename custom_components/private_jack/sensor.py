@@ -27,6 +27,9 @@ from .coordinator import JackeryBleCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
+# Time estimates only mean something while the matching power is flowing
+TIME_ESTIMATES = {"it": "ip", "ot": "op"}
+
 # Sensors shared by both portable and box devices
 COMMON_SENSOR_DESCRIPTIONS: list[SensorEntityDescription] = [
     SensorEntityDescription(
@@ -109,6 +112,18 @@ PORTABLE_SENSOR_DESCRIPTIONS: list[SensorEntityDescription] = [
         native_unit_of_measurement=UnitOfTime.MINUTES,
         icon="mdi:timer-outline",
         state_class=SensorStateClass.MEASUREMENT,
+    ),
+    SensorEntityDescription(
+        key="it",
+        translation_key="time_to_full",
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        device_class=SensorDeviceClass.DURATION,
+    ),
+    SensorEntityDescription(
+        key="ot",
+        translation_key="time_to_empty",
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        device_class=SensorDeviceClass.DURATION,
     ),
     SensorEntityDescription(
         key="ec",
@@ -231,6 +246,11 @@ class JackeryBleSensor(CoordinatorEntity[JackeryBleCoordinator], SensorEntity):
         value = self.coordinator.data.get(key)
         if value is None:
             return None
+        if key in TIME_ESTIMATES:
+            # Reported in tenths of an hour; 999 means there is no estimate.
+            if not self.coordinator.data.get(TIME_ESTIMATES[key]) or value == 999:
+                return None
+            return value / 10
         transform = VALUE_TRANSFORMS.get(key)
         if transform:
             return transform(value)

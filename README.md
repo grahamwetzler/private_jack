@@ -6,7 +6,9 @@ A custom Home Assistant integration that communicates with Jackery solar generat
 
 [![version](https://img.shields.io/github/v/tag/porcupin26/private_jack?label=version&color=blue)](https://github.com/porcupin26/private_jack/releases)
 
-Tested with the **Jackery Explorer 240 and Explorer 5000**, but should work with other Jackery portable and box models that use the same BLE protocol.
+> This is a fork of [porcupin26/private_jack](https://github.com/porcupin26/private_jack) that makes the **Explorer 1000 v2** work more reliably. Reading status and switching AC output were tested on a real Explorer 1000 v2 from a computer. The other controls, and the fork running inside Home Assistant, have so far only been tested against a simulated unit.
+
+Tested upstream with the **Jackery Explorer 240 and Explorer 5000**, but should work with other Jackery portable and box models that use the same BLE protocol.
 
 ## Features
 
@@ -28,7 +30,7 @@ Tested with the **Jackery Explorer 240 and Explorer 5000**, but should work with
 | 5 | E1000Plus | Y | Y | Y | Y | Y | N |
 | 6 | E700Plus | Y | Y | N | Y | Y | N |
 | 7 | E280Plus | Y | N | Y | Y | Y | N |
-| 8 | E1000Pro2 | Y | N | Y | Y | Y | Y |
+| 8 | E1000 v2 | Y | N | Y | N | Y | Y |
 | 9 | E240 | Y | N | N | Y | N | Y |
 | 10 | E600Plus | Y | N | Y | Y | Y | Y |
 | 12 | E2000Pro2 | Y | N | Y | Y | Y | Y |
@@ -137,7 +139,9 @@ No manual configuration of addresses or encryption keys is needed.
 
 ## Polling Interval
 
-The integration polls the device every **30 seconds** by default. Each poll establishes or reuses a BLE connection, sends a status query, and collects the response.
+The integration polls the device every **30 seconds** by default. Each poll establishes or reuses a BLE connection and sends a status query, repeating it every 4 seconds for up to 25 seconds until the device answers. If it stays silent, the connection is closed and opened again. Entities become unavailable after three missed polls in a row.
+
+After each change, the integration reads the status back and reports an error if the device did not apply it.
 
 ## Troubleshooting
 
@@ -148,9 +152,18 @@ The integration polls the device every **30 seconds** by default. Each poll esta
 - Move the HA host closer to the Jackery device (BLE range is typically 10-15 meters)
 - Make sure the official Jackery app is not connected to the device (only one BLE connection at a time)
 
+### Explorer 1000 v2 connects, then stops answering
+
+On the unit tested, Bluetooth went silent about 30 seconds after connecting, around when its Wi-Fi icon turned solid. After a reset that cleared its saved Wi-Fi, it answered every request for over four minutes. Keeping the unit off Wi-Fi is the likely fix, but this comes from one unit.
+
+- Try blocking the unit on your router first.
+- Holding POWER + DC/USB for a few seconds clears the saved Wi-Fi. **It also unbinds the unit from your Jackery account**, and may reset other settings.
+- Adding the unit in the Jackery app again may put it back on Wi-Fi.
+- If the Wi-Fi and Bluetooth icons are off, hold DC/USB + AC until they flash.
+
 ### Connection drops or timeouts
 
-- BLE connections can be unreliable over distance; the integration will auto-reconnect on the next poll cycle (with up to 2 retry attempts)
+- BLE connections can be unreliable over distance; the integration reconnects by itself
 - Check Home Assistant logs for error messages: **Settings > System > Logs**, filter for `private_jack`
 
 ### Switches not working

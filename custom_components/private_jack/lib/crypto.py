@@ -127,6 +127,11 @@ class PortableRC4Encryption:
         else:
             self.key_bytes = bytes.fromhex(key)
 
+    def starts_frame(self, data: bytes) -> bool:
+        """Whether data could be the beginning of a longer frame."""
+        head = rc4_crypt(data[:2], self.key_bytes)
+        return len(head) == 2 and head[0] ^ 0xDF == head[1] ^ 0xEC
+
     def encrypt(self, data: str) -> str:
         security_byte = random.randint(1, 255)
         security_hex = format(security_byte, '02x')
