@@ -523,9 +523,13 @@ class JackeryBleClient:
         return isinstance(self.encryption, AutoDetectEncryption) and not self.encryption.detected_type
 
     async def request(
-        self, command_hex: str, timeout: float, resend_every: Optional[float] = None
-    ) -> Dict[str, Any]:
-        """Send a command and return the reply to it as soon as it is complete.
+        self, command_hex: str, timeout: float, resend_every: Optional[float] = None,
+        collect_time: float = 0,
+    ) -> list[Dict[str, Any]]:
+        """Send a command and return the replies to it.
+
+        Returns once the first reply is complete, or collect_time seconds later
+        for units that may spread their answer over several replies.
 
         Replies carry the command's action ID, so other messages are skipped.
         An Explorer 1000 v2 can ignore or sit on the first request after connecting
@@ -534,11 +538,14 @@ class JackeryBleClient:
         if not self.encryption:
             raise RuntimeError("No encryption key")
         action_id = int(command_hex[6:8], 16)
-        reply: asyncio.Future = asyncio.get_running_loop().create_future()
+        replies: list[Dict[str, Any]] = []
+        first: asyncio.Future = asyncio.get_running_loop().create_future()
 
         def on_message(data: dict):
-            if data.get("_actionId") == action_id and not reply.done():
-                reply.set_result(data)
+            if data.get("_actionId") == action_id:
+                replies.append(data)
+                if not first.done():
+                    first.set_result(None)
 
         original_callback = self._notification_callback
         self._notification_callback = on_message
@@ -546,11 +553,12 @@ class JackeryBleClient:
         self._partial = b""
         try:
             async with asyncio.timeout(timeout):
-                while True:
+                while not first.done():
                     await self.send_command(command_hex, wait_response=False)
-                    done, _ = await asyncio.wait({reply}, timeout=resend_every)
-                    if done:
-                        return reply.result()
+                    await asyncio.wait({first}, timeout=resend_every)
+            if collect_time:
+                await asyncio.sleep(collect_time)
+            return replies
         finally:
             self._notification_callback = original_callback
 

@@ -1,5 +1,6 @@
 """Explorer 1000 v2 tests against a fake unit, using made-up identifiers."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -47,6 +48,7 @@ class FakeUnit:
         self.status = dict(STATUS)
         self.crypto = PortableRC4Encryption(KEY, key_is_base64=True)
         self.silent = False
+        self.split_status = False
         self.ignore_next = 0
         self.ignore_settings = False
         self.clients = []
@@ -91,11 +93,20 @@ class FakeUnit:
             push = b'{"op":1}'
             self.send(client, bytes([0, 0, 4, len(push)]), push)
         elif kind == 3:
-            payload = json.dumps(self.status, separators=(",", ":")).encode()
-            pages = [payload[i : i + 100] for i in range(0, len(payload), 100)]
-            for number, page in enumerate(pages, 1):
-                head = bytes([0x80, action, 3, len(page)])
-                self.send(client, head + number.to_bytes(2, "big") + len(pages).to_bytes(2, "big"), page)
+            items = list(self.status.items())
+            middle = len(items) // 2 if self.split_status else len(items)
+            self.send_status(client, action, dict(items[:middle]))
+            if self.split_status:
+                asyncio.get_running_loop().call_later(
+                    0.02, self.send_status, client, action, dict(items[middle:])
+                )
+
+    def send_status(self, client, action, status):
+        payload = json.dumps(status, separators=(",", ":")).encode()
+        pages = [payload[i : i + 100] for i in range(0, len(payload), 100)]
+        for number, page in enumerate(pages, 1):
+            head = bytes([0x80, action, 3, len(page)])
+            self.send(client, head + number.to_bytes(2, "big") + len(pages).to_bytes(2, "big"), page)
 
 
 @pytest.fixture
@@ -110,6 +121,7 @@ def unit():
         patch.object(coordinator_module, "REPLY_TIMEOUT", 0.8),
         patch.object(coordinator_module, "RESEND_EVERY", 0.05),
         patch.object(coordinator_module, "ECHO_TIMEOUT", 0.2),
+        patch.object(coordinator_module, "COLLECT_TIME", 0.1, create=True),
         patch.object(coordinator_module, "CONFIRM_DELAY", 0),
     ):
         yield fake
@@ -171,6 +183,15 @@ async def test_ignored_request_is_resent_on_the_same_connection(hass, entry, uni
     await coordinator.async_refresh()
     assert state(hass, "sensor", "rb") == "99"
     assert len(unit.clients) == 1
+
+
+async def test_status_split_over_replies_is_merged_on_other_models(hass, entry, unit):
+    coordinator = coordinator_of(hass, entry)
+    coordinator._model_code = 9
+    unit.split_status = True
+    unit.status.update(ip=5, sltb=3)  # One from each half
+    await coordinator.async_refresh()
+    assert coordinator.data == unit.status
 
 
 async def test_unavailable_after_three_misses_then_recovers(hass, entry, unit):
@@ -272,14 +293,15 @@ def test_damaged_advertisement_gives_no_key():
     assert extract(manufacturer, broken) == (None, None, None)
 
 
-async def test_discovery(hass, unit):
+@pytest.mark.parametrize("name", ["HT", ADDRESS, ""])
+async def test_discovery(hass, unit, name):
     hass.config.components.add("bluetooth")
     manufacturer, service = advertisement()
     info = MagicMock(
         spec=bluetooth.BluetoothServiceInfoBleak, address=ADDRESS,
         manufacturer_data=manufacturer, service_data=service,
     )
-    info.name = "HT"
+    info.name = name
     flow = await hass.config_entries.flow.async_init(
         "private_jack", context={"source": SOURCE_BLUETOOTH}, data=info
     )
@@ -288,6 +310,7 @@ async def test_discovery(hass, unit):
         result = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
     assert result["data"]["encryption_key"] == KEY
     assert result["data"]["model_code"] == 8
+    assert result["title"] == result["data"]["device_name"] == "HT"
 
 
 def seen(name="HT", connectable=True, complete=True):
@@ -360,3 +383,27 @@ async def test_manual_setup_explains_failure_and_can_retry(hass, radio, devices,
     radio.scanners = 1
     flow = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
     assert flow["step_id"] == "user" and not flow["errors"]
+
+
+@pytest.mark.parametrize(
+    ("local_fails", "active_fails", "error"),
+    [
+        (True, True, "scan_failed"),
+        (True, False, "no_devices_found"),
+        (False, True, "no_devices_found"),
+    ],
+)
+async def test_manual_setup_reports_failed_scans(hass, radio, local_fails, active_fails, error):
+    failure = OSError("adapter is stuck")
+    with (
+        patch(
+            "custom_components.private_jack.config_flow.scan_devices",
+            AsyncMock(return_value=[], side_effect=failure if local_fails else None),
+        ),
+        patch.object(
+            bluetooth, "async_request_active_scan",
+            AsyncMock(side_effect=failure if active_fails else None),
+        ),
+    ):
+        flow = await hass.config_entries.flow.async_init("private_jack", context={"source": "user"})
+    assert flow["errors"] == {"base": error}

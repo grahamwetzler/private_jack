@@ -32,6 +32,7 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._discovered_devices: dict[str, dict[str, Any]] = {}
+        self._scan_failed = False
 
     async def async_step_bluetooth(
         self, discovery_info: BluetoothServiceInfoBleak
@@ -39,19 +40,11 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
         """Handle a device found by Home Assistant."""
         await self.async_set_unique_id(discovery_info.address)
         self._abort_if_unique_id_configured()
-        key, serial, model_code = JackeryBleClient()._extract_key_from_advertisement(
-            discovery_info.manufacturer_data, discovery_info.service_data
-        )
-        if not key:
+        device = self._read_advertisement(discovery_info)
+        if not device:
             return self.async_abort(reason="not_supported")
-        self._discovered_devices[discovery_info.address] = {
-            CONF_DEVICE_NAME: discovery_info.name,
-            CONF_DEVICE_SN: serial,
-            CONF_DEVICE_TYPE: "portable",
-            CONF_ENCRYPTION_KEY: key,
-            CONF_MODEL_CODE: model_code,
-        }
-        self.context["title_placeholders"] = {"name": f"Jackery {discovery_info.name}"}
+        self._discovered_devices[discovery_info.address] = device
+        self.context["title_placeholders"] = {"name": f"Jackery {device[CONF_DEVICE_NAME]}"}
         return await self.async_step_confirm()
 
     async def async_step_confirm(
@@ -115,26 +108,33 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({vol.Required("device"): vol.In(options)}),
         )
 
-    def _find_devices(self) -> dict[str, dict[str, Any]]:
-        """Return devices Home Assistant has seen, recognized by their data.
+    @staticmethod
+    def _read_advertisement(info: BluetoothServiceInfoBleak) -> dict[str, Any] | None:
+        """Return a device's details, or None if its data is missing or damaged.
 
-        The name arrives separately from the data and can be missing.
+        The name arrives separately from the data. Home Assistant puts the
+        address in its place when it is missing.
         """
-        found = {}
-        for info in bluetooth.async_discovered_service_info(self.hass, connectable=True):
-            key, serial, model_code = JackeryBleClient()._extract_key_from_advertisement(
-                info.manufacturer_data, info.service_data
-            )
-            if key:
-                name = info.name if info.name and info.name != info.address else "HT"
-                found[info.address] = {
-                    CONF_DEVICE_NAME: name,
-                    CONF_DEVICE_SN: serial,
-                    CONF_DEVICE_TYPE: "portable",
-                    CONF_ENCRYPTION_KEY: key,
-                    CONF_MODEL_CODE: model_code,
-                }
-        return found
+        key, serial, model_code = JackeryBleClient()._extract_key_from_advertisement(
+            info.manufacturer_data, info.service_data
+        )
+        if not key:
+            return None
+        return {
+            CONF_DEVICE_NAME: info.name if info.name and info.name != info.address else "HT",
+            CONF_DEVICE_SN: serial,
+            CONF_DEVICE_TYPE: "portable",
+            CONF_ENCRYPTION_KEY: key,
+            CONF_MODEL_CODE: model_code,
+        }
+
+    def _find_devices(self) -> dict[str, dict[str, Any]]:
+        """Return devices Home Assistant has seen, recognized by their data."""
+        return {
+            info.address: device
+            for info in bluetooth.async_discovered_service_info(self.hass, connectable=True)
+            if (device := self._read_advertisement(info))
+        }
 
     async def _scan(self) -> None:
         """Give adapters and proxies time to find a device."""
@@ -145,6 +145,7 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
         if request:
             scans.append(request(self.hass, DEFAULT_SCAN_TIMEOUT))
         results = await asyncio.gather(*scans, return_exceptions=True)
+        self._scan_failed = all(isinstance(result, Exception) for result in results)
         for result in results:
             if isinstance(result, Exception):
                 _LOGGER.warning("Bluetooth scan failed: %r", result)
@@ -171,7 +172,7 @@ class PrivateJackConfigFlow(ConfigFlow, domain=DOMAIN):
             or BleUUIDs.SERVICE_DATA in info.service_uuids
         ]
         if not seen:
-            return "no_devices_found"
+            return "scan_failed" if self._scan_failed else "no_devices_found"
         for info in seen:
             _LOGGER.warning(
                 "Saw a Jackery that can't be set up: source=%s connectable=%s rssi=%s "

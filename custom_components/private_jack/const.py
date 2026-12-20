@@ -9,6 +9,9 @@ CONF_DEVICE_TYPE = "device_type"
 CONF_ENCRYPTION_KEY = "encryption_key"
 CONF_MODEL_CODE = "model_code"
 
+# Models known to send their whole status in one reply
+SINGLE_REPLY_MODELS = {8}  # Explorer 1000 v2
+
 DEFAULT_SCAN_TIMEOUT = 10.0
 DEFAULT_UPDATE_INTERVAL = 30
 

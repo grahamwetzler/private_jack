@@ -26,6 +26,7 @@ from .const import (
     CONF_ENCRYPTION_KEY,
     CONF_MODEL_CODE,
     DEFAULT_UPDATE_INTERVAL,
+    SINGLE_REPLY_MODELS,
 )
 from .lib.ble_client import JackeryBleClient
 from .lib.commands import CommandBuilder
@@ -35,6 +36,7 @@ _LOGGER = logging.getLogger(__name__)
 CONNECT_TIMEOUT = 60
 REPLY_TIMEOUT = 25
 RESEND_EVERY = 4
+COLLECT_TIME = 2
 ECHO_TIMEOUT = 5
 DISCONNECT_TIMEOUT = 10
 CONFIRM_READS = 3
@@ -147,7 +149,10 @@ class JackeryBleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._client.needs_detection:
             responses = await self._client.send_command_collect_all(cmd, collect_time=2.0)
         else:
-            responses = [await self._client.request(cmd, REPLY_TIMEOUT, RESEND_EVERY)]
+            single = self._model_code in SINGLE_REPLY_MODELS
+            responses = await self._client.request(
+                cmd, REPLY_TIMEOUT, RESEND_EVERY, 0 if single else COLLECT_TIME
+            )
         data = {
             key: value
             for response in responses
@@ -216,8 +221,8 @@ class JackeryBleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if not (self._client and self._client.is_connected):
                     await self._read_or_drop()
                 try:
-                    reply = await self._client.request(command_hex, ECHO_TIMEOUT)
-                    _LOGGER.debug("Command reply: %s", reply)
+                    replies = await self._client.request(command_hex, ECHO_TIMEOUT)
+                    _LOGGER.debug("Command reply: %s", replies)
                 except TimeoutError:
                     _LOGGER.debug("No reply to the command; checking status")
                 for attempt in range(CONFIRM_READS):
