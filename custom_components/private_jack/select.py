@@ -21,6 +21,7 @@ from .const import (
     SCREEN_AUTO_OFF_OPTIONS,
     SCREEN_AUTO_OFF_STATES,
     UNIT_AUTO_OFF_OPTIONS,
+    UNSUPPORTED_OPTIONS,
 )
 from .coordinator import JackeryBleCoordinator
 from .lib.commands import CommandBuilder
@@ -131,7 +132,12 @@ class JackeryBleSelect(CoordinatorEntity[JackeryBleCoordinator], SelectEntity):
             "manufacturer": "Jackery",
             "model": f"Model {coordinator.model_code}" if coordinator.model_code else "Unknown",
         }
-        self._attr_options = list(description.options_map.keys())
+        unsupported = UNSUPPORTED_OPTIONS.get(coordinator.model_code, {}).get(
+            description.key, set()
+        )
+        self._attr_options = [
+            option for option in description.options_map if option not in unsupported
+        ]
         self._state_map = description.state_map or description.options_map
         # Build reverse map (int value -> option label)
         self._value_to_option = {v: k for k, v in self._state_map.items()}

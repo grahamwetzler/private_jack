@@ -36,6 +36,12 @@ BATTERY_SAVE_OPTIONS = {
     "custom": 2,
 }
 
+# Options a model ignores, by model code and select key
+UNSUPPORTED_OPTIONS = {
+    # Explorer 1000 v2
+    8: {"charge_mode": {"custom"}, "battery_save": {"custom"}},
+}
+
 # Minutes, as written to the unit
 SCREEN_AUTO_OFF_OPTIONS = {
     "Always off": 0,

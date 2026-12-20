@@ -17,6 +17,7 @@ from custom_components.private_jack.lib.ble_client import BleUUIDs, JackeryBleCl
 from custom_components.private_jack.lib.crypto import PortableRC4Encryption
 from custom_components.private_jack.lib.key_derivation import derive_encryption_key, rc4_crypt
 from custom_components.private_jack.lib.crc import crc16_bytes
+from custom_components.private_jack.select import SELECT_DESCRIPTIONS, JackeryBleSelect
 
 ADDRESS = "AA:BB:CC:DD:EE:FF"
 SERIAL = "ABC123456789012"
@@ -234,6 +235,21 @@ async def test_auto_off(hass, entry, unit, key, option, action, body, prop, valu
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call("select", "select_option", call, blocking=True)
     assert state(hass, "select", key) == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("key", "options"),
+    [("charge_mode", ["fast", "silent"]), ("battery_save", ["full", "save"])],
+)
+async def test_custom_is_only_hidden_on_this_model(hass, entry, key, options):
+    entity_id = er.async_get(hass).async_get_entity_id("select", "private_jack", f"{ADDRESS}_{key}")
+    assert hass.states.get(entity_id).attributes["options"] == options
+
+    coordinator = coordinator_of(hass, entry)
+    coordinator._model_code = 9
+    description = next(d for d in SELECT_DESCRIPTIONS if d.key == key)
+    other = JackeryBleSelect(coordinator, description, entry)
+    assert other.options == [*options, "custom"]
 
 
 async def test_unload_disconnects(hass, entry, unit):

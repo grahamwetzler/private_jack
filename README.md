@@ -133,8 +133,8 @@ No manual configuration of addresses or encryption keys is needed.
 | Entity | Options | Description |
 |--------|---------|-------------|
 | Light Mode | off, low, high, sos | Control the built-in light |
-| Charge Mode | fast, silent, custom | Set the charging mode |
-| Battery Save | full, save, custom | Battery usage mode (full 0-100%, save 15-85%, custom) |
+| Charge Mode | fast, silent, custom | Set the charging mode (custom is not offered on the Explorer 1000 v2) |
+| Battery Save | full, save, custom | Battery usage mode (full 0-100%, save 15-85%; custom is not offered on the Explorer 1000 v2) |
 | Energy Saving | Never, 2h, 8h, 12h, 24h | Turn outputs off after this long with little or no load |
 | Screen Auto Off | Always off, 2 min, 2h | How long the screen stays on |
 | Unit Auto Off | Never, 2h, 8h, 12h, 24h | Power the unit off after this long on battery with little or no load |
