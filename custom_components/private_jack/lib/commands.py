@@ -119,9 +119,13 @@ class CommandBuilder:
         return self.set_light_mode(3)
 
     def set_screen_timeout(self, minutes: int) -> str:
+        """Set how long the screen stays on (minutes: 0=always off, 2, 120).
+
+        The unit reports this back as "sltb": 1, 2 or 3.
+        """
         return self.build_command(ActionId.SCREEN_TIME, MsgType.SET_CONTROL, compact_json({"slt": minutes}))
 
-    def set_screen_always_on(self) -> str:
+    def set_screen_always_off(self) -> str:
         return self.set_screen_timeout(0)
 
     def set_screen_timeout_2min(self) -> str:
@@ -130,6 +134,10 @@ class CommandBuilder:
     def set_screen_timeout_2hr(self) -> str:
         return self.set_screen_timeout(120)
 
+    def set_auto_shutdown(self, minutes: int) -> str:
+        """Set when the unit powers itself off (minutes: 0=never/120/480/720/1440)."""
+        return self.build_command(ActionId.AUTO_SHUTDOWN, MsgType.SET_CONTROL, compact_json({"ast": minutes}))
+
     def set_ups_mode(self, enabled: bool) -> str:
         return self.build_command(ActionId.UPS_MODE, MsgType.SET_CONTROL, compact_json({"ups": 1 if enabled else 0}))
 
@@ -137,7 +145,7 @@ class CommandBuilder:
         return self.build_command(ActionId.SUPER_CHARGE, MsgType.SET_CONTROL, compact_json({"sfc": 1 if enabled else 0}))
 
     def set_power_mode(self, mode: int) -> str:
-        """Set energy saving auto-shutdown timer (minutes: 0/120/480/720/1440)."""
+        """Set when idle outputs turn off to save energy (minutes: 0/120/480/720/1440)."""
         return self.build_command(ActionId.POWER_MODE, MsgType.SET_CONTROL, compact_json({"pm": mode}))
 
     def set_charge_model(self, model: int) -> str:

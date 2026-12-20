@@ -36,6 +36,28 @@ BATTERY_SAVE_OPTIONS = {
     "custom": 2,
 }
 
+# Minutes, as written to the unit
+SCREEN_AUTO_OFF_OPTIONS = {
+    "Always off": 0,
+    "2 minutes": 2,
+    "2 hours": 120,
+}
+
+# The unit reports the screen setting as an index instead of minutes
+SCREEN_AUTO_OFF_STATES = {
+    "Always off": 1,
+    "2 minutes": 2,
+    "2 hours": 3,
+}
+
+UNIT_AUTO_OFF_OPTIONS = {
+    "Never": 0,
+    "2 hours": 120,
+    "8 hours": 480,
+    "12 hours": 720,
+    "24 hours": 1440,
+}
+
 ENERGY_SAVING_OPTIONS = {
     "Never": 0,
     "2 hours": 120,

@@ -18,6 +18,9 @@ from .const import (
     CHARGE_MODE_OPTIONS,
     BATTERY_SAVE_OPTIONS,
     ENERGY_SAVING_OPTIONS,
+    SCREEN_AUTO_OFF_OPTIONS,
+    SCREEN_AUTO_OFF_STATES,
+    UNIT_AUTO_OFF_OPTIONS,
 )
 from .coordinator import JackeryBleCoordinator
 from .lib.commands import CommandBuilder
@@ -32,6 +35,8 @@ class JackerySelectEntityDescription(SelectEntityDescription):
     state_key: str
     options_map: dict[str, int]
     command_fn: Callable[[CommandBuilder, int], str]
+    # Set when the unit reports different values than it accepts
+    state_map: dict[str, int] | None = None
 
 
 SELECT_DESCRIPTIONS: list[JackerySelectEntityDescription] = [
@@ -66,6 +71,23 @@ SELECT_DESCRIPTIONS: list[JackerySelectEntityDescription] = [
         state_key="pm",
         options_map=ENERGY_SAVING_OPTIONS,
         command_fn=lambda cb, val: cb.set_power_mode(val),
+    ),
+    JackerySelectEntityDescription(
+        key="screen_auto_off",
+        translation_key="screen_auto_off",
+        icon="mdi:monitor-off",
+        state_key="sltb",
+        options_map=SCREEN_AUTO_OFF_OPTIONS,
+        state_map=SCREEN_AUTO_OFF_STATES,
+        command_fn=lambda cb, val: cb.set_screen_timeout(val),
+    ),
+    JackerySelectEntityDescription(
+        key="unit_auto_off",
+        translation_key="unit_auto_off",
+        icon="mdi:power-sleep",
+        state_key="ast",
+        options_map=UNIT_AUTO_OFF_OPTIONS,
+        command_fn=lambda cb, val: cb.set_auto_shutdown(val),
     ),
 ]
 
@@ -110,8 +132,9 @@ class JackeryBleSelect(CoordinatorEntity[JackeryBleCoordinator], SelectEntity):
             "model": f"Model {coordinator.model_code}" if coordinator.model_code else "Unknown",
         }
         self._attr_options = list(description.options_map.keys())
+        self._state_map = description.state_map or description.options_map
         # Build reverse map (int value -> option label)
-        self._value_to_option = {v: k for k, v in description.options_map.items()}
+        self._value_to_option = {v: k for k, v in self._state_map.items()}
 
     @property
     def current_option(self) -> str | None:
@@ -137,5 +160,5 @@ class JackeryBleSelect(CoordinatorEntity[JackeryBleCoordinator], SelectEntity):
             self.coordinator.command_builder, value
         )
         await self.coordinator.send_control_command(
-            cmd, self.entity_description.state_key, value
+            cmd, self.entity_description.state_key, self._state_map[option]
         )

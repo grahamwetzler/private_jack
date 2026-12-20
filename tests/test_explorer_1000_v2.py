@@ -49,6 +49,7 @@ class FakeUnit:
         self.ignore_next = 0
         self.ignore_settings = False
         self.clients = []
+        self.settings = []
 
     async def connect(self, *args, **kwargs):
         client = MagicMock(is_connected=True)
@@ -80,6 +81,9 @@ class FakeUnit:
         action, kind, body = command[1], command[2], command[4:]
         if kind == 4:
             changes = json.loads(body)
+            self.settings.append((action, changes))
+            if "slt" in changes:
+                changes = {"sltb": {0: 1, 2: 2, 120: 3}[changes["slt"]]}
             if not self.ignore_settings:
                 self.status.update(changes)
             self.send(client, bytes([0, action, 4, len(body)]), body)
@@ -143,6 +147,8 @@ async def test_reads_status(hass, entry):
     assert state(hass, "sensor", "bt") == "19.0"
     assert state(hass, "sensor", "ot") == "unknown"
     assert state(hass, "select", "energy_saving") == "12 hours"
+    assert state(hass, "select", "screen_auto_off") == "2 minutes"
+    assert state(hass, "select", "unit_auto_off") == "2 hours"
     assert state(hass, "switch", "ac_output") == "off"
     assert state(hass, "switch", "ups_mode") is None
 
@@ -202,6 +208,32 @@ async def test_controls(hass, entry, unit, platform, key, service, data, prop, v
     unit.silent = True
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(platform, service, call, blocking=True)
+
+
+@pytest.mark.parametrize(
+    ("key", "option", "action", "body", "prop", "value"),
+    [
+        ("screen_auto_off", "Always off", 8, {"slt": 0}, "sltb", 1),
+        ("screen_auto_off", "2 minutes", 8, {"slt": 2}, "sltb", 2),
+        ("screen_auto_off", "2 hours", 8, {"slt": 120}, "sltb", 3),
+        ("unit_auto_off", "Never", 9, {"ast": 0}, "ast", 0),
+        ("unit_auto_off", "24 hours", 9, {"ast": 1440}, "ast", 1440),
+    ],
+)
+async def test_auto_off(hass, entry, unit, key, option, action, body, prop, value):
+    unit.status[prop] = 99
+    entity_id = er.async_get(hass).async_get_entity_id("select", "private_jack", f"{ADDRESS}_{key}")
+    call = {"entity_id": entity_id, "option": option}
+    await hass.services.async_call("select", "select_option", call, blocking=True)
+    assert unit.settings == [(action, body)]
+    assert unit.status[prop] == value
+    assert state(hass, "select", key) == option
+
+    unit.status[prop] = 99
+    unit.ignore_settings = True
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("select", "select_option", call, blocking=True)
+    assert state(hass, "select", key) == "unknown"
 
 
 async def test_unload_disconnects(hass, entry, unit):

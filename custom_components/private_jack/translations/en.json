@@ -112,6 +112,12 @@
       },
       "energy_saving": {
         "name": "Energy Saving"
+      },
+      "screen_auto_off": {
+        "name": "Screen Auto Off"
+      },
+      "unit_auto_off": {
+        "name": "Unit Auto Off"
       }
     }
   },
